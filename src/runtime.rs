@@ -395,9 +395,9 @@ pub unsafe fn load() -> Result<(), LoadError> {
 /// already accepted request. If a library is already loaded from a different
 /// normalized request, this returns [`LoadError::AlreadyLoaded`] instead of
 /// silently using the other library. A missing explicit path returns
-/// [`LoadError::Resolve`] even when another library is loaded. With the `vendored` feature this returns
-/// [`LoadError::LinkedAtBuildTime`] because the path cannot replace the linked
-/// library.
+/// [`LoadError::Resolve`] even when another library is loaded. With the
+/// `vendored` feature this returns [`LoadError::LinkedAtBuildTime`] because the
+/// path cannot replace the linked library.
 ///
 /// Canonicalization and alias comparison happen in this crate. The system loader
 /// may still redirect the canonical explicit path according to its own policy;
