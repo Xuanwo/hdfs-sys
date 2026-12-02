@@ -7,7 +7,7 @@ edition = "2021"
 license = "Apache-2.0"
 name = "hdfs-sys"
 repository = "https://github.com/Xuanwo/hdfs-sys"
-version = "0.3.1"
+version = "0.3.2"
 links = "hdfs"
 
 [package.metadata.docs.rs]
