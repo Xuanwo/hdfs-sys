@@ -11,6 +11,7 @@ fn preload_api_is_available_when_vendored_wins() {
     unsafe { runtime::load() }.expect("vendored preload must be a successful no-op");
     assert!(runtime::is_loaded());
     assert_eq!(runtime::path(), None);
+    assert_eq!(runtime::resolved_path(), None);
 
     let requested = Path::new("/nonexistent/libhdfs.so");
     let error = unsafe { runtime::load_from(requested) }

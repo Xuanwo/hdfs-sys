@@ -28,8 +28,8 @@
 //!
 //! The `runtime` feature (disabled by default) builds this crate without
 //! linking `libhdfs` or `libjvm` when `vendored` is not also enabled. The
-//! executable starts normally on machines without Java or Hadoop, and
-//! `libhdfs` is loaded on first use:
+//! executable starts normally on machines without Java or Hadoop. The library
+//! must be preloaded explicitly before the first HDFS call:
 //!
 //! ```no_run
 //! # #[cfg(feature = "runtime")]
@@ -47,14 +47,14 @@
 //!
 //! Use `hdfs_sys::runtime::load()` or `hdfs_sys::runtime::load_from(path)` to
 //! load the library explicitly and handle failures. These functions are unsafe
-//! because opening a native library runs its initialization code. If an HDFS
-//! function is called first, `hdfs-sys` attempts the same load and panics with
-//! the load error when it fails. The loaded library stays loaded for the
-//! lifetime of the process.
+//! because opening a native library runs its initialization code. HDFS calls do
+//! not load implicitly: before a successful preload they panic without opening
+//! any library. The loaded library stays loaded for the lifetime of the process,
+//! and a failed preload can be retried.
 //!
-//! The search order, platform file names, path aliasing, empty environment
-//! variable handling, and trust requirements are documented in the
-//! `hdfs_sys::runtime` module.
+//! The search order, platform loader policy, explicit-path validation, requested
+//! versus resolved path reporting, empty environment variable handling, and
+//! trust requirements are documented in the `hdfs_sys::runtime` module.
 //!
 //! ## Feature interactions
 //!
@@ -63,8 +63,9 @@
 //!   before.
 //! - The `runtime` module remains available when both features are enabled, so
 //!   the preload call still compiles under Cargo feature unification. In that
-//!   mode `load()` is a successful no-op, `is_loaded()` is `true`, `path()` is
-//!   `None`, and `load_from()` returns `LoadError::LinkedAtBuildTime`.
+//!   mode `load()` is a successful no-op, `is_loaded()` is `true`, `path()` and
+//!   `resolved_path()` are `None`, and `load_from()` returns
+//!   `LoadError::LinkedAtBuildTime`.
 //! - Cargo unifies features across the dependency graph. If any dependency
 //!   enables `runtime`, the final binary gets the preload API; if some
 //!   dependency also enables `vendored`, the linked library is used.

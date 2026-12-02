@@ -3,14 +3,15 @@
 //! This module is available when the `runtime` feature is enabled. [`load`]
 //! opens `libhdfs`, resolves every function in the ABI selected by the enabled
 //! `hdfs_*` features, and keeps the library loaded for the rest of the process.
-//! The `hdfs_*` functions in this crate call [`load`] on first use when no
-//! library has been loaded explicitly.
+//! Runtime-only `hdfs_*` functions require a successful preload first: they
+//! panic without opening a library when no preload has completed.
 //!
 //! When `vendored` is also enabled it takes precedence for linking: `libhdfs`
 //! is built and linked at build time. The preload API remains available so a
 //! call site works under Cargo feature unification. In that mode [`load`] is a
-//! successful no-op, [`is_loaded`] returns `true`, [`path`] returns `None`, and
-//! [`load_from`] returns [`LoadError::LinkedAtBuildTime`].
+//! successful no-op, [`is_loaded`] returns `true`, [`path`] and
+//! [`resolved_path`] return `None`, and [`load_from`] returns
+//! [`LoadError::LinkedAtBuildTime`].
 //!
 //! # Search order
 //!
@@ -28,11 +29,25 @@
 //! installation. An empty environment variable is treated as unset. Use
 //! [`load_from`] to load a library from a specific path.
 //!
-//! A path without a directory component is treated as a loader name. Explicit
-//! paths are canonicalized when possible before being recorded and compared, so
-//! a relative path, an absolute path, and a symlink to the same file identify
-//! the same loaded library. A loader name and an explicit path are not
-//! equated, and hard links are different paths even when they share an inode.
+//! A path without a directory component is treated as a loader name and follows
+//! the platform loader policy. An explicit path is absolute or contains a
+//! directory component; it must already exist and is canonicalized before it is
+//! opened. A canonicalization failure is reported as [`LoadError::Resolve`] and
+//! no library is opened.
+//!
+//! [`path`] reports the path or loader name that was requested. [`resolved_path`]
+//! reports the canonical module identity for an explicit request. It is `None`
+//! for a loader name because the platform loader does not provide a portable
+//! mapping back to the selected file. Repeating the same request is always
+//! accepted; a different request is accepted when its canonical path matches the
+//! loaded module. A loader name and an explicit path are not equated, and hard
+//! links are different paths even when they share an inode.
+//!
+//! For an explicit request the named file is opened directly, without a loader
+//! search. For a loader name the platform decides where to search (for example
+//! `LD_LIBRARY_PATH` on Linux, `DYLD_LIBRARY_PATH` where permitted on macOS, or
+//! `PATH` on Windows). The trust contract covers the selected module and every
+//! dependency it loads.
 //!
 //! The loaded library remains responsible for finding `libjvm` and Hadoop
 //! classes. Put `${JAVA_HOME}/lib/server` on the platform loader search path
@@ -50,10 +65,10 @@
 //!
 //! # Panics
 //!
-//! The `hdfs_*` functions load `libhdfs` on first use. If loading fails, they
-//! panic with the underlying [`LoadError`]. Call [`load`] or [`load_from`] and
-//! handle the error if the application needs to report a missing runtime
-//! without panicking.
+//! Runtime-only `hdfs_*` functions panic without opening a library when no
+//! successful [`load`] or [`load_from`] has completed. They never load a library
+//! implicitly. Call [`load`] or [`load_from`] and handle the error to report a
+//! missing runtime without panicking.
 
 use std::error::Error;
 use std::fmt;
@@ -79,6 +94,13 @@ const LIBHDFS_FILE_NAME: &str = "libhdfs.so";
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum LoadError {
+    /// An explicit path could not be resolved to an existing file.
+    Resolve {
+        /// The requested path.
+        path: PathBuf,
+        /// The error reported by the filesystem.
+        source: std::io::Error,
+    },
     /// The shared library could not be opened.
     Open {
         /// The path or loader name that was tried.
@@ -99,9 +121,9 @@ pub enum LoadError {
     },
     /// A different `libhdfs` is already loaded in this process.
     AlreadyLoaded {
-        /// The path of the library that is already loaded.
+        /// The requested path or loader name of the library that is already loaded.
         loaded: PathBuf,
-        /// The path that was requested.
+        /// The path or loader name that was requested.
         requested: PathBuf,
     },
     /// `load_from` was called while `vendored` links `libhdfs` at build time.
@@ -112,6 +134,14 @@ pub enum LoadError {
 }
 
 impl LoadError {
+    #[cfg(not(feature = "vendored"))]
+    fn resolve(path: &Path, source: std::io::Error) -> Self {
+        Self::Resolve {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+
     #[cfg(not(feature = "vendored"))]
     fn open(path: &Path, source: libloading::Error) -> Self {
         Self::Open {
@@ -147,6 +177,11 @@ impl LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Resolve { path, source } => write!(
+                f,
+                "failed to resolve explicit path `{}`: {source}",
+                path.display()
+            ),
             Self::Open { path, source } => write!(
                 f,
                 "failed to open `{}`: {}",
@@ -198,6 +233,7 @@ fn describe(error: &libloading::Error) -> String {
 impl Error for LoadError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::Resolve { source, .. } => Some(source),
             Self::Open { source, .. } | Self::MissingSymbol { source, .. } => Some(source),
             Self::AlreadyLoaded { .. } | Self::LinkedAtBuildTime { .. } => None,
         }
@@ -209,7 +245,8 @@ struct Library {
     // Keep the platform library alive for as long as any resolved pointer is
     // reachable through this handle.
     _library: libloading::Library,
-    path: PathBuf,
+    requested: PathBuf,
+    resolved: Option<PathBuf>,
     #[allow(dead_code)] // Only read by the generated ABI wrappers.
     abi: Abi,
 }
@@ -218,22 +255,37 @@ struct Library {
 impl Library {
     /// # Safety
     ///
-    /// The caller must ensure that `path` and everything the library loads are
-    /// trusted.
-    unsafe fn open(path: &Path) -> Result<Self, LoadError> {
+    /// The caller must ensure that the library opened from `requested` and
+    /// everything it loads are trusted.
+    unsafe fn open(requested: &Path, resolved: Option<PathBuf>) -> Result<Self, LoadError> {
+        let open_path = resolved.as_deref().unwrap_or(requested);
         // SAFETY: the caller of the public loading function has accepted the
         // trust contract. The handle is retained by the returned `Library`, so
         // all resolved pointers stay valid.
-        let library = unsafe { libloading::Library::new(path) }
-            .map_err(|source| LoadError::open(path, source))?;
+        let library = unsafe { libloading::Library::new(open_path) }
+            .map_err(|source| LoadError::open(open_path, source))?;
         // SAFETY: `library` stays alive in the returned value, and every
         // resolved pointer is used only through that value.
-        let abi = unsafe { Abi::load(&library, path)? };
+        let abi = unsafe { Abi::load(&library, open_path)? };
         Ok(Self {
             _library: library,
-            path: normalize_path(path),
+            requested: requested.to_path_buf(),
+            resolved,
             abi,
         })
+    }
+
+    /// # Safety
+    ///
+    /// The caller must ensure that `path` and everything the library loads are
+    /// trusted.
+    unsafe fn open_requested(path: &Path) -> Result<Self, LoadError> {
+        if is_explicit_path(path) {
+            let resolved = resolve_explicit_path(path)?;
+            unsafe { Self::open(path, Some(resolved)) }
+        } else {
+            unsafe { Self::open(path, None) }
+        }
     }
 
     /// # Safety
@@ -242,11 +294,11 @@ impl Library {
     /// `HDFS_LIB_DIR`, `HADOOP_HOME`, or the platform loader is trusted.
     unsafe fn open_default() -> Result<Self, LoadError> {
         if let Some(lib_dir) = environment_path("HDFS_LIB_DIR") {
-            return unsafe { Self::open(&lib_dir.join(LIBHDFS_FILE_NAME)) };
+            return unsafe { Self::open_requested(&lib_dir.join(LIBHDFS_FILE_NAME)) };
         }
         if let Some(hadoop_home) = environment_path("HADOOP_HOME") {
             return unsafe {
-                Self::open(
+                Self::open_requested(
                     &hadoop_home
                         .join("lib")
                         .join("native")
@@ -254,11 +306,15 @@ impl Library {
                 )
             };
         }
-        unsafe { Self::open(Path::new(LIBHDFS_FILE_NAME)) }
+        unsafe { Self::open_requested(Path::new(LIBHDFS_FILE_NAME)) }
     }
 
-    fn path(&self) -> &Path {
-        &self.path
+    fn requested(&self) -> &Path {
+        &self.requested
+    }
+
+    fn resolved(&self) -> Option<&Path> {
+        self.resolved.as_deref()
     }
 }
 
@@ -269,16 +325,25 @@ fn environment_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Return a stable path for alias comparison.
-///
-/// A bare library name is resolved by the platform loader, not relative to the
-/// current directory, so it must not be canonicalized as a local file.
+/// A path without a directory component is a platform loader name. Any other
+/// path is an explicit filesystem path and must resolve to an existing file.
 #[cfg(not(feature = "vendored"))]
-fn normalize_path(path: &Path) -> PathBuf {
-    if path.is_absolute() || path.components().count() > 1 {
-        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+fn is_explicit_path(path: &Path) -> bool {
+    path.is_absolute() || path.components().count() > 1
+}
+
+#[cfg(not(feature = "vendored"))]
+fn resolve_explicit_path(path: &Path) -> Result<PathBuf, LoadError> {
+    std::fs::canonicalize(path).map_err(|source| LoadError::resolve(path, source))
+}
+
+/// The canonical identity of an explicit request, or `None` for a loader name.
+#[cfg(not(feature = "vendored"))]
+fn explicit_identity(path: &Path) -> Result<Option<PathBuf>, LoadError> {
+    if is_explicit_path(path) {
+        resolve_explicit_path(path).map(Some)
     } else {
-        path.to_path_buf()
+        Ok(None)
     }
 }
 
@@ -291,8 +356,10 @@ static LOAD_LOCK: Mutex<()> = Mutex::new(());
 ///
 /// The first successful load is kept for the lifetime of the process. Later
 /// calls return `Ok(())` without opening the library again. If a previous
-/// attempt failed, the next call tries again. With the `vendored` feature this
-/// loads nothing because `libhdfs` is already linked and returns `Ok(())`.
+/// attempt failed, the next call tries again. A failed preload leaves no
+/// bindings behind: runtime-only `hdfs_*` functions still refuse to run until a
+/// later preload succeeds. With the `vendored` feature this loads nothing
+/// because `libhdfs` is already linked and returns `Ok(())`.
 ///
 /// # Safety
 ///
@@ -309,12 +376,15 @@ pub unsafe fn load() -> Result<(), LoadError> {
 
 /// Preload `libhdfs` from `path`.
 ///
-/// Like [`load`], the first successful load is kept for the lifetime of the
-/// process. If a library is already loaded from a different canonical path,
-/// this returns [`LoadError::AlreadyLoaded`] instead of silently using the
-/// other library. With the `vendored` feature this returns
-/// [`LoadError::LinkedAtBuildTime`] because the path cannot replace the linked
-/// library.
+/// A path without a directory component is a platform loader name. An explicit
+/// path must already exist and is canonicalized before it is opened. Repeating
+/// the same request is always accepted; a different request is accepted only
+/// when its canonical path matches the loaded module. If a library is already
+/// loaded from a different identity, this returns [`LoadError::AlreadyLoaded`]
+/// instead of silently using the other library. A missing explicit path returns
+/// [`LoadError::Resolve`] even when another library is loaded. With the
+/// `vendored` feature this returns [`LoadError::LinkedAtBuildTime`] because the
+/// path cannot replace the linked library.
 ///
 /// # Safety
 ///
@@ -327,14 +397,22 @@ pub unsafe fn load_from(path: impl AsRef<Path>) -> Result<(), LoadError> {
     let result = Err(LoadError::linked_at_build_time(path));
     #[cfg(not(feature = "vendored"))]
     let result = {
-        let library = init(|| unsafe { Library::open(path) })?;
-        let requested = normalize_path(path);
-        if library.path() == requested {
+        let library = init(|| unsafe { Library::open_requested(path) })?;
+        if library.requested() == path {
             Ok(())
+        } else if let Some(requested) = explicit_identity(path)? {
+            if library.resolved() == Some(requested.as_path()) {
+                Ok(())
+            } else {
+                Err(LoadError::AlreadyLoaded {
+                    loaded: library.requested().to_path_buf(),
+                    requested: path.to_path_buf(),
+                })
+            }
         } else {
             Err(LoadError::AlreadyLoaded {
-                loaded: library.path().to_path_buf(),
-                requested,
+                loaded: library.requested().to_path_buf(),
+                requested: path.to_path_buf(),
             })
         }
     };
@@ -356,12 +434,12 @@ pub fn is_loaded() -> bool {
     }
 }
 
-/// Returns the path recorded for a dynamically loaded `libhdfs`.
+/// Returns the path or loader name requested for the loaded `libhdfs`.
 ///
 /// Returns `None` before a successful load and when the `vendored` feature
-/// links `libhdfs` at build time. Explicit paths are canonicalized when
-/// possible; a library selected by the platform loader is recorded by its
-/// loader name.
+/// links `libhdfs` at build time. This is the request supplied to [`load`] or
+/// [`load_from`], not necessarily the canonical module identity. Use
+/// [`resolved_path`] for an explicit request.
 pub fn path() -> Option<&'static Path> {
     #[cfg(feature = "vendored")]
     {
@@ -369,7 +447,24 @@ pub fn path() -> Option<&'static Path> {
     }
     #[cfg(not(feature = "vendored"))]
     {
-        LIBRARY.get().map(Library::path)
+        LIBRARY.get().map(Library::requested)
+    }
+}
+
+/// Returns the canonical module identity for a successful explicit request.
+///
+/// Returns `None` before a successful load, when the `vendored` feature links
+/// `libhdfs` at build time, and when the successful request was a loader name.
+/// A loader name is resolved by platform policy and does not have a portable
+/// mapping back to the selected file.
+pub fn resolved_path() -> Option<&'static Path> {
+    #[cfg(feature = "vendored")]
+    {
+        None
+    }
+    #[cfg(not(feature = "vendored"))]
+    {
+        LIBRARY.get().and_then(Library::resolved)
     }
 }
 
@@ -400,16 +495,15 @@ fn init(open: impl FnOnce() -> Result<Library, LoadError>) -> Result<&'static Li
 /// # Safety
 ///
 /// The generated `hdfs_*` wrappers are unsafe because their C contract
-/// requires valid pointers and handles. Loading `libhdfs` at first use also
-/// assumes the same trusted installation as [`load`].
+/// requires valid pointers and handles. They require a completed trusted
+/// preload; this function does not open a library implicitly.
 pub(crate) unsafe fn with_abi<R>(f: impl FnOnce(&Abi) -> R) -> R {
-    match init(|| unsafe { Library::open_default() }) {
-        Ok(library) => f(&library.abi),
-        Err(error) => panic!(
-            "hdfs-sys: libhdfs could not be loaded at first use: {error}\n\
-             Set HDFS_LIB_DIR or HADOOP_HOME, put libhdfs on the platform loader search path, \
-             or call `unsafe {{ hdfs_sys::runtime::load() }}` before using an HDFS function to \
-             handle this error without a panic."
+    match LIBRARY.get() {
+        Some(library) => f(&library.abi),
+        None => panic!(
+            "hdfs-sys: libhdfs is not preloaded; refusing to open a native library implicitly. \
+             Call `unsafe {{ hdfs_sys::runtime::load() }}` or `load_from` and handle the error \
+             before using an HDFS function."
         ),
     }
 }

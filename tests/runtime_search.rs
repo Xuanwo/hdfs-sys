@@ -20,8 +20,9 @@ fn empty_hdfs_lib_dir_is_ignored_and_hadoop_home_is_used() {
     std::env::set_var("HADOOP_HOME", &hadoop_home);
 
     unsafe { runtime::load() }.expect("empty HDFS_LIB_DIR must fall through to HADOOP_HOME");
+    assert_eq!(runtime::path(), Some(library.as_path()));
     assert_eq!(
-        runtime::path(),
+        runtime::resolved_path(),
         Some(std::fs::canonicalize(&library).unwrap().as_path())
     );
 }
