@@ -102,6 +102,9 @@ const LIBHDFS_FILE_NAME: &str = "libhdfs.so";
 #[non_exhaustive]
 pub enum LoadError {
     /// An explicit path could not be resolved to an existing file.
+    ///
+    /// The crate does not attempt a loader fallback after this error; it also
+    /// does not constrain what the OS loader would do with the path.
     Resolve {
         /// The requested path.
         path: PathBuf,
