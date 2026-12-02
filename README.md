@@ -52,9 +52,9 @@ Please note:
 ### Runtime loading
 
 Enable the `runtime` feature (off by default) to build `hdfs-sys` without a JVM
-or a Hadoop installation. With this feature the crate does not link `libhdfs`
-or `libjvm`; the executable starts normally and the library is loaded on first
-use.
+or a Hadoop installation. When `vendored` is not also enabled, the crate does
+not link `libhdfs` or `libjvm`; the executable starts normally and the library
+is loaded on first use.
 
 `hdfs-sys` looks for `libhdfs` in this order:
 
@@ -65,8 +65,14 @@ use.
 
 The platform file name is `libhdfs.so` on Linux, `libhdfs.dylib` on macOS, and
 `hdfs.dll` on Windows. When `HDFS_LIB_DIR` or `HADOOP_HOME` is set, only that
-directory is tried. `HDFS_STATIC` is a build-time linking option and has no
-effect with `runtime`.
+directory is tried; an empty environment variable is treated as unset.
+`HDFS_STATIC` is a build-time linking option and has no effect with `runtime`.
+
+A path without a directory component is treated as a loader name. Explicit
+paths are canonicalized when possible before being recorded and compared, so a
+relative path, an absolute path, and a symlink to the same file identify the
+same loaded library. A loader name and an explicit path are not equated, and
+hard links are different paths even when they share an inode.
 
 Platform notes: on macOS, protected processes may ignore `DYLD_LIBRARY_PATH`;
 use `HDFS_LIB_DIR` or `load_from` when the library is not installed in a loader
@@ -79,21 +85,28 @@ The loaded `libhdfs` still needs to find `libjvm` and the Hadoop jars, so keep
 `${JAVA_HOME}/lib/server` on the platform loader path and set `CLASSPATH` as
 described in [Runtime](#runtime).
 
-Call `hdfs_sys::runtime::load()` or `hdfs_sys::runtime::load_from(path)` to
-handle loading failures as errors. Calling an HDFS function first attempts the
-same load and panics with the load error if it fails. The successfully loaded
-library is retained for the lifetime of the process.
+Call `unsafe { hdfs_sys::runtime::load() }` or
+`unsafe { hdfs_sys::runtime::load_from(path) }` to load explicitly and handle
+failures as errors. They are unsafe because opening a native library runs its
+initialization code; only trusted installations may be selected. Calling an
+HDFS function first attempts the same load and panics with the load error if it
+fails. The successfully loaded library is retained for the lifetime of the
+process.
 
-The `vendored` feature takes precedence over `runtime` when both are enabled.
-Cargo unifies features across the dependency graph, so enabling `runtime` in any
-dependency switches the final binary to runtime loading unless `vendored` is
-also enabled.
+The `vendored` feature takes precedence over `runtime` for linking when both are
+enabled. The `runtime` module stays available so the preload call still
+compiles under Cargo feature unification: `load()` is a successful no-op,
+`is_loaded()` is `true`, `path()` is `None`, and `load_from()` returns
+`LoadError::LinkedAtBuildTime`. Cargo unifies features across the dependency
+graph, so a dependency enabling `runtime` adds the preload API to the final
+binary, while a dependency enabling `vendored` selects the linked library.
 
 For `hdrs` users: forward a default-off `runtime` feature from `hdrs` to
-`hdfs-sys/runtime`, then call `hdfs_sys::runtime::load()` in the connect path
-(for example `ClientBuilder::connect`) and return an `io::Error` on failure
-before the first `hdfs_*` call. This gives applications a fallible first-use
-entry point instead of relying on the implicit first-use panic.
+`hdfs-sys/runtime`, and expose an unsafe preload entry (for example
+`ClientBuilder::load_runtime()`) that calls
+`unsafe { hdfs_sys::runtime::load() }` and maps `LoadError` to `io::Error`.
+Keep `connect()` safe instead of hiding the library trust contract inside it;
+applications call the preload entry once before connecting.
 
 ## Dependencies
 

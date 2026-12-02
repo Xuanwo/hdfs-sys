@@ -54,7 +54,9 @@ macro_rules! hdfs_abi {
             // libhdfs C function it forwards to.
             #[allow(clippy::missing_safety_doc)]
             pub unsafe fn $name($($arg: $ty),*) -> $ret {
-                crate::runtime::with_abi(|abi| unsafe { (abi.$module.$name)($($arg),*) })
+                unsafe {
+                    crate::runtime::with_abi(|abi| (abi.$module.$name)($($arg),*))
+                }
             }
         )+
     };

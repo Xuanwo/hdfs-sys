@@ -27,36 +27,47 @@
 //! ## Runtime loading
 //!
 //! The `runtime` feature (disabled by default) builds this crate without
-//! linking `libhdfs` or `libjvm`. The executable starts normally on machines
-//! without Java or Hadoop, and `libhdfs` is loaded on first use:
+//! linking `libhdfs` or `libjvm` when `vendored` is not also enabled. The
+//! executable starts normally on machines without Java or Hadoop, and
+//! `libhdfs` is loaded on first use:
 //!
 //! ```no_run
-//! # #[cfg(all(feature = "runtime", not(feature = "vendored")))]
+//! # #[cfg(feature = "runtime")]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! hdfs_sys::runtime::load()?;
+//! // The installation and everything libhdfs loads must be trusted.
+//! unsafe {
+//!     hdfs_sys::runtime::load()?;
+//! }
 //! // HDFS functions now use the loaded library.
 //! # Ok(())
 //! # }
-//! # #[cfg(not(all(feature = "runtime", not(feature = "vendored"))))]
+//! # #[cfg(not(feature = "runtime"))]
 //! # fn main() {}
 //! ```
 //!
-//! Use `hdfs_sys::runtime::load()` or `hdfs_sys::runtime::load_from(path)` to load
-//! the library explicitly and handle failures. If an HDFS function is called
-//! first, `hdfs-sys` attempts the same load and panics with the load error when
-//! it fails. The loaded library stays loaded for the lifetime of the process.
+//! Use `hdfs_sys::runtime::load()` or `hdfs_sys::runtime::load_from(path)` to
+//! load the library explicitly and handle failures. These functions are unsafe
+//! because opening a native library runs its initialization code. If an HDFS
+//! function is called first, `hdfs-sys` attempts the same load and panics with
+//! the load error when it fails. The loaded library stays loaded for the
+//! lifetime of the process.
 //!
-//! The search order, platform file names, and trust requirements are documented
-//! in the `hdfs_sys::runtime` module.
+//! The search order, platform file names, path aliasing, empty environment
+//! variable handling, and trust requirements are documented in the
+//! `hdfs_sys::runtime` module.
 //!
 //! ## Feature interactions
 //!
-//! - `vendored` takes precedence over `runtime`. When both are enabled, the
-//!   crate builds and statically links the vendored `libhdfs` as before, and the
-//!   `runtime` module is not available.
+//! - `vendored` takes precedence over `runtime` for linking. When both are
+//!   enabled, the crate builds and statically links the vendored `libhdfs` as
+//!   before.
+//! - The `runtime` module remains available when both features are enabled, so
+//!   the preload call still compiles under Cargo feature unification. In that
+//!   mode `load()` is a successful no-op, `is_loaded()` is `true`, `path()` is
+//!   `None`, and `load_from()` returns `LoadError::LinkedAtBuildTime`.
 //! - Cargo unifies features across the dependency graph. If any dependency
-//!   enables `runtime`, the final binary uses runtime loading unless some
-//!   dependency also enables `vendored`.
+//!   enables `runtime`, the final binary gets the preload API; if some
+//!   dependency also enables `vendored`, the linked library is used.
 //! - `runtime` does not change the selected HDFS ABI. The same `hdfs_*`
 //!   features select both the declarations and the set of symbols resolved at
 //!   load time.
@@ -149,7 +160,7 @@ mod hdfs_3_3;
 #[cfg(feature = "hdfs_3_3")]
 pub use hdfs_3_3::*;
 
-#[cfg(all(feature = "runtime", not(feature = "vendored")))]
+#[cfg(feature = "runtime")]
 pub mod runtime;
 
 #[cfg(test)]

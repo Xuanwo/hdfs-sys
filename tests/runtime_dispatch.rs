@@ -9,22 +9,37 @@ use hdfs_sys::runtime::{self, LoadError};
 #[test]
 fn resolves_the_selected_abi_and_dispatches_hdfs_calls() {
     let library = common::build_stub(None);
+    let canonical = std::fs::canonicalize(&library).expect("canonical stub path");
 
-    let loaded = runtime::load_from(&library).expect("the complete stub must load");
+    unsafe { runtime::load_from(&library) }.expect("the complete stub must load");
     assert!(runtime::is_loaded());
-    assert_eq!(loaded.path(), library.as_path());
-    assert_eq!(
-        runtime::library().map(|library| library.path()),
-        Some(library.as_path())
-    );
+    assert_eq!(runtime::path(), Some(canonical.as_path()));
 
     // A repeated load of the same library is idempotent.
-    let loaded_again = runtime::load_from(&library).expect("loading the same library is a no-op");
-    assert_eq!(loaded_again.path(), library.as_path());
+    unsafe { runtime::load_from(&library) }.expect("loading the same library is a no-op");
+    assert_eq!(runtime::path(), Some(canonical.as_path()));
+
+    // A symlink to the loaded library is the same canonical path.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let alias = library.with_file_name(format!(
+            "alias-{}",
+            library
+                .file_name()
+                .expect("stub has a file name")
+                .to_string_lossy()
+        ));
+        std::fs::remove_file(&alias).ok();
+        symlink(&library, &alias).expect("create alias symlink");
+        unsafe { runtime::load_from(&alias) }.expect("an alias of the loaded library is accepted");
+        assert_eq!(runtime::path(), Some(canonical.as_path()));
+    }
 
     // Asking for a different library is reported instead of silently using the
     // one that is already loaded.
-    let error = runtime::load_from("/nonexistent/libhdfs.so")
+    let error = unsafe { runtime::load_from("/nonexistent/libhdfs.so") }
         .expect_err("a different library path must be rejected");
     assert!(matches!(error, LoadError::AlreadyLoaded { .. }), "{error}");
 

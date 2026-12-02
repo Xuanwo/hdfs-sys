@@ -1,10 +1,16 @@
-//! Load `libhdfs` at runtime instead of linking against it at build time.
+//! Explicit preload for `libhdfs`.
 //!
-//! This module is available when the `runtime` feature is enabled and the
-//! `vendored` feature is not. [`load`] opens `libhdfs`, resolves every function
-//! in the ABI selected by the enabled `hdfs_*` features, and keeps the library
-//! loaded for the rest of the process. The `hdfs_*` functions in this crate call
-//! [`load`] on first use when no library has been loaded explicitly.
+//! This module is available when the `runtime` feature is enabled. [`load`]
+//! opens `libhdfs`, resolves every function in the ABI selected by the enabled
+//! `hdfs_*` features, and keeps the library loaded for the rest of the process.
+//! The `hdfs_*` functions in this crate call [`load`] on first use when no
+//! library has been loaded explicitly.
+//!
+//! When `vendored` is also enabled it takes precedence for linking: `libhdfs`
+//! is built and linked at build time. The preload API remains available so a
+//! call site works under Cargo feature unification. In that mode [`load`] is a
+//! successful no-op, [`is_loaded`] returns `true`, [`path`] returns `None`, and
+//! [`load_from`] returns [`LoadError::LinkedAtBuildTime`].
 //!
 //! # Search order
 //!
@@ -17,20 +23,30 @@
 //!    configuration; on macOS by `DYLD_LIBRARY_PATH` where the process permits
 //!    it; on Windows by `PATH`.
 //!
-//! When `HDFS_LIB_DIR` or `HADOOP_HOME` is set, only that directory is tried;
-//! a missing file there is reported instead of falling back to another
-//! installation. Use [`load_from`] to load a library from a specific path.
+//! When `HDFS_LIB_DIR` or `HADOOP_HOME` is set, only that directory is tried; a
+//! missing file there is reported instead of falling back to another
+//! installation. An empty environment variable is treated as unset. Use
+//! [`load_from`] to load a library from a specific path.
+//!
+//! A path without a directory component is treated as a loader name. Explicit
+//! paths are canonicalized when possible before being recorded and compared, so
+//! a relative path, an absolute path, and a symlink to the same file identify
+//! the same loaded library. A loader name and an explicit path are not
+//! equated, and hard links are different paths even when they share an inode.
 //!
 //! The loaded library remains responsible for finding `libjvm` and Hadoop
 //! classes. Put `${JAVA_HOME}/lib/server` on the platform loader search path
 //! and set `CLASSPATH` as described in the crate documentation before the
 //! first use.
 //!
-//! # Trust
+//! # Safety
 //!
-//! Loading a native library runs its initialization code. `libhdfs` and the
-//! JVM are trusted components of the application, so the search paths above
-//! must point to trusted installations.
+//! [`load`] and [`load_from`] are unsafe because opening a native library runs
+//! its initialization routines. The caller must ensure that the selected
+//! `libhdfs`, `libjvm`, and everything they load come from a trusted
+//! installation. In the `vendored` mode [`load`] loads nothing, but the same
+//! unsafe signature keeps call sites uniform when feature unification selects
+//! either mode.
 //!
 //! # Panics
 //!
@@ -39,20 +55,27 @@
 //! handle the error if the application needs to report a missing runtime
 //! without panicking.
 
-use std::env;
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
+
+#[cfg(not(feature = "vendored"))]
+use std::env;
+#[cfg(not(feature = "vendored"))]
 use std::sync::{Mutex, OnceLock};
 
-#[cfg(target_os = "windows")]
+#[cfg(all(not(feature = "vendored"), target_os = "windows"))]
 const LIBHDFS_FILE_NAME: &str = "hdfs.dll";
-#[cfg(target_os = "macos")]
+#[cfg(all(not(feature = "vendored"), target_os = "macos"))]
 const LIBHDFS_FILE_NAME: &str = "libhdfs.dylib";
-#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+#[cfg(all(
+    not(feature = "vendored"),
+    not(target_os = "windows"),
+    not(target_os = "macos")
+))]
 const LIBHDFS_FILE_NAME: &str = "libhdfs.so";
 
-/// An error returned while loading `libhdfs`.
+/// An error returned while preparing `libhdfs`.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum LoadError {
@@ -81,9 +104,15 @@ pub enum LoadError {
         /// The path that was requested.
         requested: PathBuf,
     },
+    /// `load_from` was called while `vendored` links `libhdfs` at build time.
+    LinkedAtBuildTime {
+        /// The path that was requested.
+        requested: PathBuf,
+    },
 }
 
 impl LoadError {
+    #[cfg(not(feature = "vendored"))]
     fn open(path: &Path, source: libloading::Error) -> Self {
         Self::Open {
             path: path.to_path_buf(),
@@ -91,6 +120,7 @@ impl LoadError {
         }
     }
 
+    #[cfg(not(feature = "vendored"))]
     #[allow(dead_code)] // Only used when at least one version feature is enabled.
     pub(crate) fn missing_symbol(
         path: &Path,
@@ -103,6 +133,13 @@ impl LoadError {
             abi,
             symbol,
             source,
+        }
+    }
+
+    #[cfg(feature = "vendored")]
+    fn linked_at_build_time(path: &Path) -> Self {
+        Self::LinkedAtBuildTime {
+            requested: path.to_path_buf(),
         }
     }
 }
@@ -133,6 +170,11 @@ impl fmt::Display for LoadError {
                 loaded.display(),
                 requested.display()
             ),
+            Self::LinkedAtBuildTime { requested } => write!(
+                f,
+                "`{}` cannot be loaded at runtime because libhdfs is linked at build time by the `vendored` feature",
+                requested.display()
+            ),
         }
     }
 }
@@ -157,17 +199,13 @@ impl Error for LoadError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Open { source, .. } | Self::MissingSymbol { source, .. } => Some(source),
-            Self::AlreadyLoaded { .. } => None,
+            Self::AlreadyLoaded { .. } | Self::LinkedAtBuildTime { .. } => None,
         }
     }
 }
 
-/// A loaded `libhdfs` and the resolved functions of the selected ABI.
-///
-/// The handle is owned by the process-wide runtime. It stays valid for the
-/// lifetime of the process, and holds both the platform library and the
-/// function pointers resolved from it.
-pub struct Library {
+#[cfg(not(feature = "vendored"))]
+struct Library {
     // Keep the platform library alive for as long as any resolved pointer is
     // reachable through this handle.
     _library: libloading::Library,
@@ -176,11 +214,16 @@ pub struct Library {
     abi: Abi,
 }
 
+#[cfg(not(feature = "vendored"))]
 impl Library {
-    fn open(path: &Path) -> Result<Self, LoadError> {
-        // SAFETY: the caller of the public loading functions is responsible for
-        // pointing at a trusted libhdfs installation. The handle is retained
-        // by the returned `Library`, so all resolved pointers stay valid.
+    /// # Safety
+    ///
+    /// The caller must ensure that `path` and everything the library loads are
+    /// trusted.
+    unsafe fn open(path: &Path) -> Result<Self, LoadError> {
+        // SAFETY: the caller of the public loading function has accepted the
+        // trust contract. The handle is retained by the returned `Library`, so
+        // all resolved pointers stay valid.
         let library = unsafe { libloading::Library::new(path) }
             .map_err(|source| LoadError::open(path, source))?;
         // SAFETY: `library` stays alive in the returned value, and every
@@ -188,80 +231,149 @@ impl Library {
         let abi = unsafe { Abi::load(&library, path)? };
         Ok(Self {
             _library: library,
-            path: path.to_path_buf(),
+            path: normalize_path(path),
             abi,
         })
     }
 
-    fn open_default() -> Result<Self, LoadError> {
-        if let Some(lib_dir) = env::var_os("HDFS_LIB_DIR") {
-            return Self::open(&PathBuf::from(lib_dir).join(LIBHDFS_FILE_NAME));
+    /// # Safety
+    ///
+    /// The caller must ensure that every installation selectable by
+    /// `HDFS_LIB_DIR`, `HADOOP_HOME`, or the platform loader is trusted.
+    unsafe fn open_default() -> Result<Self, LoadError> {
+        if let Some(lib_dir) = environment_path("HDFS_LIB_DIR") {
+            return unsafe { Self::open(&lib_dir.join(LIBHDFS_FILE_NAME)) };
         }
-        if let Some(hadoop_home) = env::var_os("HADOOP_HOME") {
-            return Self::open(
-                &PathBuf::from(hadoop_home)
-                    .join("lib")
-                    .join("native")
-                    .join(LIBHDFS_FILE_NAME),
-            );
+        if let Some(hadoop_home) = environment_path("HADOOP_HOME") {
+            return unsafe {
+                Self::open(
+                    &hadoop_home
+                        .join("lib")
+                        .join("native")
+                        .join(LIBHDFS_FILE_NAME),
+                )
+            };
         }
-        Self::open(Path::new(LIBHDFS_FILE_NAME))
+        unsafe { Self::open(Path::new(LIBHDFS_FILE_NAME)) }
     }
 
-    /// Returns the path or loader name used to open this library.
-    pub fn path(&self) -> &Path {
+    fn path(&self) -> &Path {
         &self.path
     }
 }
 
-impl fmt::Debug for Library {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Library")
-            .field("path", &self.path)
-            .finish_non_exhaustive()
+#[cfg(not(feature = "vendored"))]
+fn environment_path(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Return a stable path for alias comparison.
+///
+/// A bare library name is resolved by the platform loader, not relative to the
+/// current directory, so it must not be canonicalized as a local file.
+#[cfg(not(feature = "vendored"))]
+fn normalize_path(path: &Path) -> PathBuf {
+    if path.is_absolute() || path.components().count() > 1 {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
     }
 }
 
+#[cfg(not(feature = "vendored"))]
 static LIBRARY: OnceLock<Library> = OnceLock::new();
+#[cfg(not(feature = "vendored"))]
 static LOAD_LOCK: Mutex<()> = Mutex::new(());
 
-/// Load `libhdfs` using the documented search order and return its handle.
+/// Preload `libhdfs` using the documented search order.
 ///
 /// The first successful load is kept for the lifetime of the process. Later
-/// calls return the existing handle without opening the library again. If a
-/// previous attempt failed, the next call tries again.
-pub fn load() -> Result<&'static Library, LoadError> {
-    init(Library::open_default)
+/// calls return `Ok(())` without opening the library again. If a previous
+/// attempt failed, the next call tries again. With the `vendored` feature this
+/// loads nothing because `libhdfs` is already linked and returns `Ok(())`.
+///
+/// # Safety
+///
+/// Opening a native library runs its initialization code. The caller must
+/// ensure every installation that `HDFS_LIB_DIR`, `HADOOP_HOME`, or the
+/// platform loader may select is trusted. The `vendored` mode loads nothing.
+pub unsafe fn load() -> Result<(), LoadError> {
+    #[cfg(feature = "vendored")]
+    let result = Ok(());
+    #[cfg(not(feature = "vendored"))]
+    let result = init(|| unsafe { Library::open_default() }).map(|_| ());
+    result
 }
 
-/// Load `libhdfs` from `path` and return its handle.
+/// Preload `libhdfs` from `path`.
 ///
 /// Like [`load`], the first successful load is kept for the lifetime of the
-/// process. If a library is already loaded from a different path, this returns
-/// [`LoadError::AlreadyLoaded`] instead of silently using the other library.
-pub fn load_from(path: impl AsRef<Path>) -> Result<&'static Library, LoadError> {
-    let path = path.as_ref().to_path_buf();
-    let library = init(|| Library::open(&path))?;
-    if library.path() == path {
-        Ok(library)
-    } else {
-        Err(LoadError::AlreadyLoaded {
-            loaded: library.path().to_path_buf(),
-            requested: path,
-        })
+/// process. If a library is already loaded from a different canonical path,
+/// this returns [`LoadError::AlreadyLoaded`] instead of silently using the
+/// other library. With the `vendored` feature this returns
+/// [`LoadError::LinkedAtBuildTime`] because the path cannot replace the linked
+/// library.
+///
+/// # Safety
+///
+/// Opening a native library runs its initialization code. The caller must
+/// ensure `path` and everything the library loads are trusted. The `vendored`
+/// mode loads nothing.
+pub unsafe fn load_from(path: impl AsRef<Path>) -> Result<(), LoadError> {
+    let path = path.as_ref();
+    #[cfg(feature = "vendored")]
+    let result = Err(LoadError::linked_at_build_time(path));
+    #[cfg(not(feature = "vendored"))]
+    let result = {
+        let library = init(|| unsafe { Library::open(path) })?;
+        let requested = normalize_path(path);
+        if library.path() == requested {
+            Ok(())
+        } else {
+            Err(LoadError::AlreadyLoaded {
+                loaded: library.path().to_path_buf(),
+                requested,
+            })
+        }
+    };
+    result
+}
+
+/// Returns whether HDFS functions can use `libhdfs`.
+///
+/// This is `true` after a successful [`load`] or [`load_from`], and always
+/// `true` when the `vendored` feature links `libhdfs` at build time.
+pub fn is_loaded() -> bool {
+    #[cfg(feature = "vendored")]
+    {
+        true
+    }
+    #[cfg(not(feature = "vendored"))]
+    {
+        LIBRARY.get().is_some()
     }
 }
 
-/// Returns whether a `libhdfs` has been loaded in this process.
-pub fn is_loaded() -> bool {
-    LIBRARY.get().is_some()
+/// Returns the path recorded for a dynamically loaded `libhdfs`.
+///
+/// Returns `None` before a successful load and when the `vendored` feature
+/// links `libhdfs` at build time. Explicit paths are canonicalized when
+/// possible; a library selected by the platform loader is recorded by its
+/// loader name.
+pub fn path() -> Option<&'static Path> {
+    #[cfg(feature = "vendored")]
+    {
+        None
+    }
+    #[cfg(not(feature = "vendored"))]
+    {
+        LIBRARY.get().map(Library::path)
+    }
 }
 
-/// Returns the loaded `libhdfs`, if any.
-pub fn library() -> Option<&'static Library> {
-    LIBRARY.get()
-}
-
+#[cfg(not(feature = "vendored"))]
 fn init(open: impl FnOnce() -> Result<Library, LoadError>) -> Result<&'static Library, LoadError> {
     if let Some(library) = LIBRARY.get() {
         return Ok(library);
@@ -283,15 +395,21 @@ fn init(open: impl FnOnce() -> Result<Library, LoadError>) -> Result<&'static Li
     Ok(LIBRARY.get().expect("library was initialized"))
 }
 
+#[cfg(not(feature = "vendored"))]
 #[allow(dead_code)] // Only used when at least one version feature is enabled.
-pub(crate) fn with_abi<R>(f: impl FnOnce(&Abi) -> R) -> R {
-    match init(Library::open_default) {
+/// # Safety
+///
+/// The generated `hdfs_*` wrappers are unsafe because their C contract
+/// requires valid pointers and handles. Loading `libhdfs` at first use also
+/// assumes the same trusted installation as [`load`].
+pub(crate) unsafe fn with_abi<R>(f: impl FnOnce(&Abi) -> R) -> R {
+    match init(|| unsafe { Library::open_default() }) {
         Ok(library) => f(&library.abi),
         Err(error) => panic!(
             "hdfs-sys: libhdfs could not be loaded at first use: {error}\n\
              Set HDFS_LIB_DIR or HADOOP_HOME, put libhdfs on the platform loader search path, \
-             or call `hdfs_sys::runtime::load()` before using an HDFS function to handle \
-             this error without a panic."
+             or call `unsafe {{ hdfs_sys::runtime::load() }}` before using an HDFS function to \
+             handle this error without a panic."
         ),
     }
 }
@@ -300,6 +418,7 @@ pub(crate) fn with_abi<R>(f: impl FnOnce(&Abi) -> R) -> R {
 ///
 /// A new `hdfs_*` feature only needs an entry here when its module adds
 /// functions; version modules without declarations have no symbol table.
+#[cfg(not(feature = "vendored"))]
 #[derive(Debug)]
 pub(crate) struct Abi {
     #[cfg(feature = "hdfs_2_2")]
@@ -318,6 +437,7 @@ pub(crate) struct Abi {
     pub(crate) hdfs_3_3: crate::hdfs_3_3::Symbols,
 }
 
+#[cfg(not(feature = "vendored"))]
 impl Abi {
     /// Resolve every symbol required by the selected feature set.
     ///

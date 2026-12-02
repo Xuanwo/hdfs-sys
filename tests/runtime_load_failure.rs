@@ -19,7 +19,8 @@ fn reports_missing_library_instead_of_calling_an_unresolved_pointer() {
     std::env::set_var("HDFS_LIB_DIR", &empty_dir);
     std::env::remove_var("HADOOP_HOME");
 
-    let error = runtime::load().expect_err("an empty HDFS_LIB_DIR cannot provide libhdfs");
+    let error =
+        unsafe { runtime::load() }.expect_err("an empty HDFS_LIB_DIR cannot provide libhdfs");
     assert!(matches!(error, LoadError::Open { .. }), "{error}");
     assert!(!runtime::is_loaded());
 
@@ -43,8 +44,11 @@ fn reports_missing_library_instead_of_calling_an_unresolved_pointer() {
     // A failed attempt must not poison the process: an application can recover
     // by pointing load_from at a valid installation afterwards.
     let library = common::build_stub(None);
-    let loaded = runtime::load_from(&library).expect("a valid library loads after a failure");
-    assert_eq!(loaded.path(), library.as_path());
+    unsafe { runtime::load_from(&library) }.expect("a valid library loads after a failure");
+    assert_eq!(
+        runtime::path(),
+        Some(std::fs::canonicalize(&library).unwrap().as_path())
+    );
     assert!(runtime::is_loaded());
 }
 
