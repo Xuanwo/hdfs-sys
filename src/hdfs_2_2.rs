@@ -54,12 +54,14 @@ pub struct hdfsFileInfo {
     pub mLastAccess: c_long,
 }
 
-extern "C" {
+hdfs_abi! {
+    hdfs_2_2;
+
     pub fn hdfsFileIsOpenForRead(file: hdfsFile) -> c_int;
     pub fn hdfsFileIsOpenForWrite(file: hdfsFile) -> c_int;
     pub fn hdfsFileGetReadStatistics(file: hdfsFile, stats: *mut *mut hdfsReadStatistics) -> c_int;
     pub fn hdfsReadStatisticsGetRemoteBytesRead(stats: *const hdfsReadStatistics) -> i64;
-    pub fn hdfsFileFreeReadStatistics(stats: *mut hdfsReadStatistics);
+    pub fn hdfsFileFreeReadStatistics(stats: *mut hdfsReadStatistics) -> ();
     pub fn hdfsConnectAsUser(nn: *const c_char, port: u16, user: *const c_char) -> hdfsFS;
     pub fn hdfsConnect(nn: *const c_char, port: u16) -> hdfsFS;
     pub fn hdfsConnectAsUserNewInstance(
@@ -70,15 +72,15 @@ extern "C" {
     pub fn hdfsConnectNewInstance(nn: *const c_char, port: u16) -> hdfsFS;
     pub fn hdfsBuilderConnect(bld: *mut hdfsBuilder) -> hdfsFS;
     pub fn hdfsNewBuilder() -> *mut hdfsBuilder;
-    pub fn hdfsBuilderSetForceNewInstance(bld: *mut hdfsBuilder);
-    pub fn hdfsBuilderSetNameNode(bld: *mut hdfsBuilder, nn: *const c_char);
-    pub fn hdfsBuilderSetNameNodePort(bld: *mut hdfsBuilder, port: u16);
-    pub fn hdfsBuilderSetUserName(bld: *mut hdfsBuilder, userName: *const c_char);
+    pub fn hdfsBuilderSetForceNewInstance(bld: *mut hdfsBuilder) -> ();
+    pub fn hdfsBuilderSetNameNode(bld: *mut hdfsBuilder, nn: *const c_char) -> ();
+    pub fn hdfsBuilderSetNameNodePort(bld: *mut hdfsBuilder, port: u16) -> ();
+    pub fn hdfsBuilderSetUserName(bld: *mut hdfsBuilder, userName: *const c_char) -> ();
     pub fn hdfsBuilderSetKerbTicketCachePath(
         bld: *mut hdfsBuilder,
         kerbTicketCachePath: *const c_char,
-    );
-    pub fn hdfsFreeBuilder(bld: *mut hdfsBuilder);
+    ) -> ();
+    pub fn hdfsFreeBuilder(bld: *mut hdfsBuilder) -> ();
     pub fn hdfsBuilderConfSetStr(
         bld: *mut hdfsBuilder,
         key: *const c_char,
@@ -86,7 +88,7 @@ extern "C" {
     ) -> c_int;
     pub fn hdfsConfGetStr(key: *const c_char, val: *mut *mut c_char) -> c_int;
     pub fn hdfsConfGetInt(key: *const c_char, val: *mut i32) -> c_int;
-    pub fn hdfsConfStrFree(val: *mut c_char);
+    pub fn hdfsConfStrFree(val: *mut c_char) -> ();
     pub fn hdfsDisconnect(fs: hdfsFS) -> c_int;
     pub fn hdfsOpenFile(
         fs: hdfsFS,
@@ -132,14 +134,14 @@ extern "C" {
         numEntries: *mut c_int,
     ) -> *mut hdfsFileInfo;
     pub fn hdfsGetPathInfo(fs: hdfsFS, path: *const c_char) -> *mut hdfsFileInfo;
-    pub fn hdfsFreeFileInfo(hdfsFileInfo: *mut hdfsFileInfo, numEntries: c_int);
+    pub fn hdfsFreeFileInfo(hdfsFileInfo: *mut hdfsFileInfo, numEntries: c_int) -> ();
     pub fn hdfsGetHosts(
         fs: hdfsFS,
         path: *const c_char,
         start: i64,
         length: i64,
     ) -> *mut *mut *mut c_char;
-    pub fn hdfsFreeHosts(blockHosts: *mut *mut *mut c_char);
+    pub fn hdfsFreeHosts(blockHosts: *mut *mut *mut c_char) -> ();
     pub fn hdfsGetDefaultBlockSize(fs: hdfsFS) -> i64;
     pub fn hdfsGetDefaultBlockSizeAtPath(fs: hdfsFS, path: *const c_char) -> i64;
     pub fn hdfsGetCapacity(fs: hdfsFS) -> i64;

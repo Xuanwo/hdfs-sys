@@ -6,7 +6,9 @@ use std::os::raw::*;
 
 use crate::{hdfsFS, hdfsFile};
 
-extern "C" {
+hdfs_abi! {
+    hdfs_3_3;
+
     pub fn hdfsPreadFully(
         fs: hdfsFS,
         file: hdfsFile,

@@ -11,7 +11,8 @@ version = "0.3.1"
 links = "hdfs"
 
 [package.metadata.docs.rs]
-all-features = true
+no-default-features = true
+features = ["runtime", "hdfs_3_3"]
 
 [features]
 default = ["hdfs_2_6"]
@@ -30,6 +31,12 @@ hdfs_3_2 = ["hdfs_3_1"]
 hdfs_3_3 = ["hdfs_3_2"]
 
 vendored = ["java-locator/locate-jdk-only"] # JRE is not enough for building, we need the JDK
+# Load libhdfs on first use instead of linking libhdfs and libjvm at build time.
+# `vendored` takes precedence when both features are enabled.
+runtime = ["dep:libloading"]
+
+[dependencies]
+libloading = { version = "0.9", optional = true }
 
 [build-dependencies]
 cc = "1"
