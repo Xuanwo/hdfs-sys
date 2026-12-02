@@ -55,6 +55,9 @@
 //! The search order, platform loader policy, explicit-path validation, requested
 //! versus resolved path reporting, empty environment variable handling, and
 //! trust requirements are documented in the `hdfs_sys::runtime` module.
+//! `runtime::resolved_path()` reports the canonicalized form of the explicit
+//! requested path passed to the system loader, not proof of the module that was
+//! actually loaded; OS loader policy may redirect it.
 //!
 //! ## Feature interactions
 //!

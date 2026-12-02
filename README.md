@@ -70,16 +70,25 @@ directory is tried; an empty environment variable is treated as unset.
 
 A path without a directory component is treated as a loader name and follows
 the platform loader policy. An explicit path is absolute or contains a directory
-component; it must already exist and is canonicalized before it is opened. A
-missing explicit path returns `LoadError::Resolve` without opening a library.
+component; it must already exist and is canonicalized before the canonical path
+is passed to the system loader. A missing explicit path returns
+`LoadError::Resolve` without opening a library in this crate. That check does not
+constrain OS loader behavior.
 
 `runtime::path()` reports the path or loader name requested by the successful
-preload. `runtime::resolved_path()` reports the canonical module identity for an
-explicit request and is `None` for a loader name, because the platform loader
-does not provide a portable mapping back to the selected file. Repeating the
-same request is always accepted; a different request is accepted when its
-canonical path matches the loaded module. A loader name and an explicit path are
-not equated, and hard links are different paths even when they share an inode.
+preload. `runtime::resolved_path()` reports the canonicalized form of the
+explicit requested path passed to the system loader. It is not evidence of the
+module that was actually loaded: OS loader policy can still redirect an explicit
+path, including on macOS and Windows. It is `None` for a loader name, because the
+platform loader does not provide a portable mapping back to the selected file.
+
+Repeating the same request is always accepted. A different request is accepted
+when its normalized request matches the accepted request; aliases are compared
+as canonicalized requests, not as loaded modules. A loader name and an explicit
+path are not equated, and hard links are different paths even when they share an
+inode. For an explicit request the crate passes the canonical path to the system
+loader without a crate-level search or fallback; the OS loader may still redirect
+it according to its own policy.
 
 Platform notes: on macOS, protected processes may ignore `DYLD_LIBRARY_PATH`;
 use `HDFS_LIB_DIR` or `load_from` when the library is not installed in a loader

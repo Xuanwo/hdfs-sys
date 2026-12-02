@@ -32,22 +32,29 @@
 //! A path without a directory component is treated as a loader name and follows
 //! the platform loader policy. An explicit path is absolute or contains a
 //! directory component; it must already exist and is canonicalized before it is
-//! opened. A canonicalization failure is reported as [`LoadError::Resolve`] and
-//! no library is opened.
+//! passed to the system loader. A canonicalization failure is reported as
+//! [`LoadError::Resolve`] and no library is opened by this crate. This does not
+//! constrain the OS loader's own behavior.
 //!
 //! [`path`] reports the path or loader name that was requested. [`resolved_path`]
-//! reports the canonical module identity for an explicit request. It is `None`
-//! for a loader name because the platform loader does not provide a portable
-//! mapping back to the selected file. Repeating the same request is always
-//! accepted; a different request is accepted when its canonical path matches the
-//! loaded module. A loader name and an explicit path are not equated, and hard
-//! links are different paths even when they share an inode.
+//! reports the canonicalized form of the explicit requested path that was
+//! passed to the system loader. It is not evidence of the module that was
+//! actually loaded: OS loader policy can still redirect an explicit path,
+//! including on macOS and Windows. It is `None` for a loader name because the platform loader does not
+//! provide a portable mapping back to the selected file.
 //!
-//! For an explicit request the named file is opened directly, without a loader
-//! search. For a loader name the platform decides where to search (for example
-//! `LD_LIBRARY_PATH` on Linux, `DYLD_LIBRARY_PATH` where permitted on macOS, or
-//! `PATH` on Windows). The trust contract covers the selected module and every
-//! dependency it loads.
+//! Repeating the same request is always accepted. A different request is
+//! accepted when its normalized request matches the accepted request; aliases
+//! are compared as canonicalized requests, not as loaded modules. A loader name
+//! and an explicit path are not equated, and hard links are different paths even
+//! when they share an inode.
+//!
+//! For an explicit request the crate passes the canonical path to the system
+//! loader without a crate-level search or fallback. The OS loader may still
+//! redirect or otherwise resolve it according to its own policy. For a loader
+//! name the platform decides where to search (for example `LD_LIBRARY_PATH` on
+//! Linux, `DYLD_LIBRARY_PATH` where permitted on macOS, or `PATH` on Windows).
+//! The trust contract covers the selected module and every dependency it loads.
 //!
 //! The loaded library remains responsible for finding `libjvm` and Hadoop
 //! classes. Put `${JAVA_HOME}/lib/server` on the platform loader search path
@@ -337,7 +344,8 @@ fn resolve_explicit_path(path: &Path) -> Result<PathBuf, LoadError> {
     std::fs::canonicalize(path).map_err(|source| LoadError::resolve(path, source))
 }
 
-/// The canonical identity of an explicit request, or `None` for a loader name.
+/// The canonicalized request used for alias comparison, or `None` for a loader
+/// name.
 #[cfg(not(feature = "vendored"))]
 fn explicit_identity(path: &Path) -> Result<Option<PathBuf>, LoadError> {
     if is_explicit_path(path) {
@@ -377,14 +385,19 @@ pub unsafe fn load() -> Result<(), LoadError> {
 /// Preload `libhdfs` from `path`.
 ///
 /// A path without a directory component is a platform loader name. An explicit
-/// path must already exist and is canonicalized before it is opened. Repeating
-/// the same request is always accepted; a different request is accepted only
-/// when its canonical path matches the loaded module. If a library is already
-/// loaded from a different identity, this returns [`LoadError::AlreadyLoaded`]
-/// instead of silently using the other library. A missing explicit path returns
-/// [`LoadError::Resolve`] even when another library is loaded. With the
-/// `vendored` feature this returns [`LoadError::LinkedAtBuildTime`] because the
-/// path cannot replace the linked library.
+/// path must already exist and is canonicalized before the canonical path is
+/// passed to the system loader. Repeating the same request is always accepted; a
+/// different request is accepted only when its normalized request matches the
+/// already accepted request. If a library is already loaded from a different
+/// normalized request, this returns [`LoadError::AlreadyLoaded`] instead of
+/// silently using the other library. A missing explicit path returns [`LoadError::Resolve`]
+/// even when another library is loaded. With the `vendored` feature this returns
+/// [`LoadError::LinkedAtBuildTime`] because the path cannot replace the linked
+/// library.
+///
+/// Canonicalization and alias comparison happen in this crate. The system loader
+/// may still redirect the canonical explicit path according to its own policy;
+/// [`resolved_path`] does not report the module that was actually loaded.
 ///
 /// # Safety
 ///
@@ -438,8 +451,8 @@ pub fn is_loaded() -> bool {
 ///
 /// Returns `None` before a successful load and when the `vendored` feature
 /// links `libhdfs` at build time. This is the request supplied to [`load`] or
-/// [`load_from`], not necessarily the canonical module identity. Use
-/// [`resolved_path`] for an explicit request.
+/// [`load_from`], not the canonicalized explicit request. Use
+/// [`resolved_path`] for the latter.
 pub fn path() -> Option<&'static Path> {
     #[cfg(feature = "vendored")]
     {
@@ -451,12 +464,15 @@ pub fn path() -> Option<&'static Path> {
     }
 }
 
-/// Returns the canonical module identity for a successful explicit request.
+/// Returns the canonicalized form of the explicit requested path passed to the
+/// system loader.
 ///
-/// Returns `None` before a successful load, when the `vendored` feature links
-/// `libhdfs` at build time, and when the successful request was a loader name.
-/// A loader name is resolved by platform policy and does not have a portable
-/// mapping back to the selected file.
+/// This is not evidence of the module that was actually loaded. The OS loader
+/// may redirect an explicit path according to its own policy, including on
+/// macOS and Windows. Returns `None` before a successful load, when the
+/// `vendored` feature links `libhdfs` at build time, and when the successful
+/// request was a loader name. A loader name is resolved by platform policy and
+/// does not have a portable mapping back to the selected file.
 pub fn resolved_path() -> Option<&'static Path> {
     #[cfg(feature = "vendored")]
     {
