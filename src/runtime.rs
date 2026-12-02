@@ -40,8 +40,9 @@
 //! reports the canonicalized form of the explicit requested path that was
 //! passed to the system loader. It is not evidence of the module that was
 //! actually loaded: OS loader policy can still redirect an explicit path,
-//! including on macOS and Windows. It is `None` for a loader name because the platform loader does not
-//! provide a portable mapping back to the selected file.
+//! including on macOS and Windows. It is `None` for a loader name because the
+//! platform loader does not provide a portable mapping back to the selected
+//! file.
 //!
 //! Repeating the same request is always accepted. A different request is
 //! accepted when its normalized request matches the accepted request; aliases
@@ -393,8 +394,8 @@ pub unsafe fn load() -> Result<(), LoadError> {
 /// different request is accepted only when its normalized request matches the
 /// already accepted request. If a library is already loaded from a different
 /// normalized request, this returns [`LoadError::AlreadyLoaded`] instead of
-/// silently using the other library. A missing explicit path returns [`LoadError::Resolve`]
-/// even when another library is loaded. With the `vendored` feature this returns
+/// silently using the other library. A missing explicit path returns
+/// [`LoadError::Resolve`] even when another library is loaded. With the `vendored` feature this returns
 /// [`LoadError::LinkedAtBuildTime`] because the path cannot replace the linked
 /// library.
 ///
