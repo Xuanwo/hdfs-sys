@@ -24,11 +24,48 @@
 //!
 //! Enable one feature will also enable all features before it. For example, enable `hdfs_2_4` will also enable `hdfs_2_3` and `hdfs_2_2`.
 //!
+//! ## Runtime loading
+//!
+//! The `runtime` feature (disabled by default) builds this crate without
+//! linking `libhdfs` or `libjvm`. The executable starts normally on machines
+//! without Java or Hadoop, and `libhdfs` is loaded on first use:
+//!
+//! ```no_run
+//! # #[cfg(all(feature = "runtime", not(feature = "vendored")))]
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! hdfs_sys::runtime::load()?;
+//! // HDFS functions now use the loaded library.
+//! # Ok(())
+//! # }
+//! # #[cfg(not(all(feature = "runtime", not(feature = "vendored"))))]
+//! # fn main() {}
+//! ```
+//!
+//! Use `hdfs_sys::runtime::load()` or `hdfs_sys::runtime::load_from(path)` to load
+//! the library explicitly and handle failures. If an HDFS function is called
+//! first, `hdfs-sys` attempts the same load and panics with the load error when
+//! it fails. The loaded library stays loaded for the lifetime of the process.
+//!
+//! The search order, platform file names, and trust requirements are documented
+//! in the `hdfs_sys::runtime` module.
+//!
+//! ## Feature interactions
+//!
+//! - `vendored` takes precedence over `runtime`. When both are enabled, the
+//!   crate builds and statically links the vendored `libhdfs` as before, and the
+//!   `runtime` module is not available.
+//! - Cargo unifies features across the dependency graph. If any dependency
+//!   enables `runtime`, the final binary uses runtime loading unless some
+//!   dependency also enables `vendored`.
+//! - `runtime` does not change the selected HDFS ABI. The same `hdfs_*`
+//!   features select both the declarations and the set of symbols resolved at
+//!   load time.
+//!
 //! ## Dependencies
 //!
-//! This crate will link to `libhdfs` and `libjvm` dynamically.
-//!
-//! To make this crate works correctly, please make sure the following env set correctly:
+//! Without the `runtime` feature, this crate links to `libhdfs` and `libjvm`
+//! dynamically. To make this crate work correctly, please make sure the
+//! following env set correctly:
 //!
 //! - `JAVA_HOME`: `hdfs-sys` will search `${JAVA_HOME}/lib/server` to link `libjvm`.
 //! - `HADOOP_HOME`: `hdfs-sys` will search `{HADOOP_HOME}/lib/native` to link `libhdfs`.
@@ -49,6 +86,9 @@
 #![allow(non_snake_case)]
 #![allow(non_camel_case_types)]
 #![allow(non_upper_case_globals)]
+
+#[macro_use]
+mod abi;
 
 #[cfg(feature = "hdfs_2_2")]
 mod hdfs_2_2;
@@ -108,6 +148,9 @@ pub use hdfs_3_2::*;
 mod hdfs_3_3;
 #[cfg(feature = "hdfs_3_3")]
 pub use hdfs_3_3::*;
+
+#[cfg(all(feature = "runtime", not(feature = "vendored")))]
+pub mod runtime;
 
 #[cfg(test)]
 mod tests;

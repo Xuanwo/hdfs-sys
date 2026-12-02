@@ -8,14 +8,22 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // `vendored` takes precedence over `runtime`: keep building and linking the
+    // vendored libhdfs as usual.
+    if cfg!(feature = "runtime") && !cfg!(feature = "vendored") {
+        // The executable does not depend on libhdfs or libjvm at startup.
+        // `src/runtime.rs` locates and loads libhdfs on first use.
+        return Ok(());
+    }
+
     find_jvm()?;
 
-    let found = if cfg!(feature = "vendored") {
-        false
-    } else {
-        find_libhdfs()?
-    };
-    if !found {
+    if cfg!(feature = "vendored") {
+        build_libhdfs()?;
+        return Ok(());
+    }
+
+    if !find_libhdfs()? {
         build_libhdfs()?;
     }
 

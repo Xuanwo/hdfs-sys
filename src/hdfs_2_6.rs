@@ -18,6 +18,8 @@ use std::os::raw::*;
 
 use crate::hdfsFileInfo;
 
-extern "C" {
+hdfs_abi! {
+    hdfs_2_6;
+
     pub fn hdfsFileIsEncrypted(hdfsFileInfo: *mut hdfsFileInfo) -> c_int;
 }

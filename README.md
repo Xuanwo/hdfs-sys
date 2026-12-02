@@ -43,15 +43,61 @@ Please note:
 
 `hdfs-sys` supports both dynamic link, static link and vendor:
 
-- If `vnedored` feature has been enabled, `hdfs-sys` will compile and link `libhdfs` in static.
+- If `vendored` feature has been enabled, `hdfs-sys` will compile and link `libhdfs` in static.
 - Use `HDFS_LIB_DIR` to specify the path of `libhdfs.so` or `libhdfs.a`
 - Use `HDFS_STATIC=1` to choose to switch between dynamic link and static link
 - If `HDFS_LIB_DIR` is not set, we will try to find `${HADOOP_HOME}/lib/native`
 - If all env are empty, we will try to compile libhdfs and link it in static
 
+### Runtime loading
+
+Enable the `runtime` feature (off by default) to build `hdfs-sys` without a JVM
+or a Hadoop installation. With this feature the crate does not link `libhdfs`
+or `libjvm`; the executable starts normally and the library is loaded on first
+use.
+
+`hdfs-sys` looks for `libhdfs` in this order:
+
+1. `$HDFS_LIB_DIR/libhdfs.so` (or the platform file name)
+2. `$HADOOP_HOME/lib/native/libhdfs.so` (or the platform file name)
+3. The platform loader search path (`LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH` where
+   permitted, or `PATH` on Windows), using the bare library name
+
+The platform file name is `libhdfs.so` on Linux, `libhdfs.dylib` on macOS, and
+`hdfs.dll` on Windows. When `HDFS_LIB_DIR` or `HADOOP_HOME` is set, only that
+directory is tried. `HDFS_STATIC` is a build-time linking option and has no
+effect with `runtime`.
+
+Platform notes: on macOS, protected processes may ignore `DYLD_LIBRARY_PATH`;
+use `HDFS_LIB_DIR` or `load_from` when the library is not installed in a loader
+path. Windows Hadoop packages do not always include `hdfs.dll`, so set
+`HDFS_LIB_DIR` or put the DLL on `PATH`. Automated loader tests run on Unix
+because the test fixture is built with a Unix C toolchain; Windows runtime
+support is build-checked in CI.
+
+The loaded `libhdfs` still needs to find `libjvm` and the Hadoop jars, so keep
+`${JAVA_HOME}/lib/server` on the platform loader path and set `CLASSPATH` as
+described in [Runtime](#runtime).
+
+Call `hdfs_sys::runtime::load()` or `hdfs_sys::runtime::load_from(path)` to
+handle loading failures as errors. Calling an HDFS function first attempts the
+same load and panics with the load error if it fails. The successfully loaded
+library is retained for the lifetime of the process.
+
+The `vendored` feature takes precedence over `runtime` when both are enabled.
+Cargo unifies features across the dependency graph, so enabling `runtime` in any
+dependency switches the final binary to runtime loading unless `vendored` is
+also enabled.
+
+For `hdrs` users: forward a default-off `runtime` feature from `hdrs` to
+`hdfs-sys/runtime`, then call `hdfs_sys::runtime::load()` in the connect path
+(for example `ClientBuilder::connect`) and return an `io::Error` on failure
+before the first `hdfs_*` call. This gives applications a fallible first-use
+entry point instead of relying on the implicit first-use panic.
+
 ## Dependencies
 
-This crate will link to `libjvm` dynamically.
+Without the `runtime` feature, this crate will link to `libjvm` dynamically.
 
 To make this crate works correctly, please make sure the following env set correctly:
 

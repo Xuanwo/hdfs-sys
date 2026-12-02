@@ -20,9 +20,11 @@ pub struct hdfsHedgedReadMetrics {
     pub hedgedReadOpsInCurThread: u64,
 }
 
-extern "C" {
+hdfs_abi! {
+    hdfs_3_0;
+
     pub fn hdfsGetHedgedReadMetrics(fs: hdfsFS, metrics: *mut *mut hdfsHedgedReadMetrics) -> c_int;
-    pub fn hdfsFreeHedgedReadMetrics(metrics: *mut hdfsHedgedReadMetrics);
+    pub fn hdfsFreeHedgedReadMetrics(metrics: *mut hdfsHedgedReadMetrics) -> ();
     pub fn hdfsGetLastExceptionRootCause() -> *mut c_char;
     pub fn hdfsGetLastExceptionStackTrace() -> *mut c_char;
 }

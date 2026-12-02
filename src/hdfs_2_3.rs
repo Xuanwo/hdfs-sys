@@ -138,14 +138,16 @@ pub struct hadoopRzBuffer {
     _unused: [u8; 0],
 }
 
-extern "C" {
+hdfs_abi! {
+    hdfs_2_3;
+
     pub fn hadoopRzOptionsAlloc() -> *mut hadoopRzOptions;
     pub fn hadoopRzOptionsSetSkipChecksum(opts: *mut hadoopRzOptions, skip: c_int) -> c_int;
     pub fn hadoopRzOptionsSetByteBufferPool(
         opts: *mut hadoopRzOptions,
         className: *const c_char,
     ) -> c_int;
-    pub fn hadoopRzOptionsFree(opts: *mut hadoopRzOptions);
+    pub fn hadoopRzOptionsFree(opts: *mut hadoopRzOptions) -> ();
     pub fn hadoopReadZero(
         file: hdfsFile,
         opts: *mut hadoopRzOptions,
@@ -153,5 +155,5 @@ extern "C" {
     ) -> *mut hadoopRzBuffer;
     pub fn hadoopRzBufferLength(buffer: *const hadoopRzBuffer) -> i32;
     pub fn hadoopRzBufferGet(buffer: *const hadoopRzBuffer) -> *const c_void;
-    pub fn hadoopRzBufferFree(file: hdfsFile, buffer: *mut hadoopRzBuffer);
+    pub fn hadoopRzBufferFree(file: hdfsFile, buffer: *mut hadoopRzBuffer) -> ();
 }

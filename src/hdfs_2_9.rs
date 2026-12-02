@@ -18,13 +18,15 @@ pub struct hdfsStreamBuilder {
     _unused: [u8; 0],
 }
 
-extern "C" {
+hdfs_abi! {
+    hdfs_2_9;
+
     pub fn hdfsStreamBuilderAlloc(
         fs: hdfsFS,
         path: *const c_char,
         flags: c_int,
     ) -> *mut hdfsStreamBuilder;
-    pub fn hdfsStreamBuilderFree(bld: *mut hdfsStreamBuilder);
+    pub fn hdfsStreamBuilderFree(bld: *mut hdfsStreamBuilder) -> ();
     pub fn hdfsStreamBuilderSetBufferSize(bld: *mut hdfsStreamBuilder, bufferSize: i32) -> c_int;
     pub fn hdfsStreamBuilderSetReplication(bld: *mut hdfsStreamBuilder, replication: i16) -> c_int;
     pub fn hdfsStreamBuilderSetDefaultBlockSize(
