@@ -50,9 +50,7 @@ macro_rules! hdfs_abi {
         }
 
         $(
-            // SAFETY: the generated function has the same contract as the
-            // libhdfs C function it forwards to.
-            #[allow(clippy::missing_safety_doc)]
+            #[doc = "Calls the corresponding `libhdfs` function.\n\n# Safety\n\nAll pointers and handles must satisfy the libhdfs C contract. With the `runtime` feature the first call also loads `libhdfs`; the caller must trust the installation selected by `hdfs_sys::runtime::load`."]
             pub unsafe fn $name($($arg: $ty),*) -> $ret {
                 unsafe {
                     crate::runtime::with_abi(|abi| (abi.$module.$name)($($arg),*))
